@@ -22,9 +22,13 @@ pre{overflow:auto;max-height:420px;font-size:12px}a{color:inherit}summary{cursor
 svg{display:block;width:100%;height:auto}svg text{fill:var(--mute);font-size:12px}svg .val{fill:var(--ink);stroke:var(--card);stroke-width:4px;paint-order:stroke}.hit{fill:transparent}.hit:hover,.hit:focus{fill:light-dark(#0001,#fff1);outline:none}
 .meter{height:12px;border-radius:6px;background:var(--none);overflow:hidden;margin:10px 0}.meter i{display:block;height:100%;background:var(--c1)}
 .charts details{margin-top:12px;font-size:13px}.charts summary{font-weight:400;color:var(--mute)}.heat td{text-align:right}.heat td:first-child{text-align:left}.fail{color:var(--critical)}
+.freq{display:grid;grid-template-columns:minmax(210px,1fr) 3fr;gap:16px;align-items:center}@media(max-width:700px){.freq{grid-template-columns:1fr}}
+.hz{font-size:42px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}.small{font-size:13px;margin-top:8px}
 #tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--card);padding:7px 10px;border-radius:6px;font-size:13px;white-space:pre-line;z-index:9;max-width:260px}
 </style></head><body><main>
 <header><div><h1>APG-Dashboard</h1><div class="mute" id="stamp">Lade Daten …</div></div><button id="reload">Aktualisieren</button></header>
+<section class="card"><h2>Netzfrequenz live <span class="mute">(europäisches Verbundnetz)</span></h2>
+<div class="freq"><div><div class="hz" id="hz">–</div><div id="dev" class="mute">Warte auf Messwerte …</div><div class="legend" id="fstate"></div></div><div id="fchart"></div></div><div class="mute small" id="fsrc"></div></section>
 <div class="card" id="err" role="alert" hidden></div>
 <div id="content" hidden>
 <div class="tiles" id="tiles"></div>
@@ -33,7 +37,7 @@ svg{display:block;width:100%;height:auto}svg text{fill:var(--mute);font-size:12p
 <details class="card"><summary>Rohdaten der Peak-hour-API</summary><pre id="raw"></pre></details>
 </div>
 <div class="charts" id="charts"></div><div id="tip" hidden></div>
-<footer class="mute">Datenquelle: Austrian Power Grid AG. Mehr zum Thema sichere Stromversorgung &amp; Zahlen, Daten, Fakten zur Welt des Stroms bzw. zur Energiewende finden Sie unter <a href="https://www.apg-powermonitor.at">www.apg-powermonitor.at</a> und <a href="https://www.apg.at/powermonitor/">www.apg.at/powermonitor</a>.</footer></main>
+<footer class="mute">Netzfrequenz: <a href="https://www.netzfrequenzmessung.de/">netzfrequenzmessung.de</a> (private Nutzung), Ersatz: <a href="https://stromnetz-live.de/">stromnetz-live.de</a>. Übrige Daten: Austrian Power Grid AG. Mehr zum Thema sichere Stromversorgung &amp; Zahlen, Daten, Fakten zur Welt des Stroms bzw. zur Energiewende finden Sie unter <a href="https://www.apg-powermonitor.at">www.apg-powermonitor.at</a> und <a href="https://www.apg.at/powermonitor/">www.apg.at/powermonitor</a>.</footer></main>
 <script>
 const $=id=>document.getElementById(id),TZ='Europe/Vienna',H=36e5;
 // Laut API-Doku: "1" = normale Stunde, "2" = Spitzenstunde.
@@ -129,5 +133,29 @@ async function load(){$('reload').disabled=true;
   await Promise.all([get('peak-hours').then(j=>{render(j);$('err').hidden=true}).catch(e=>{$('err').textContent='Spitzenstunden konnten nicht geladen werden: '+e.message;$('err').hidden=false}),
     ...CHARTS.map(([id,,,draw])=>get(id).then(j=>{if(!j.data.payload?.length)throw new Error('keine Daten');cards[id].replaceChildren(...draw(j.data.payload))}).catch(e=>cards[id].replaceChildren(el('div','Konnte nicht geladen werden: '+e.message,'fail'))))]);
   $('reload').disabled=false}
+let fp=[],fsource=null,ferr=null;
+function drawFreq(){
+  const last=fp.at(-1);if(!last){$('dev').textContent=ferr?'Keine Messwerte: '+ferr:'Warte auf Messwerte …';return}
+  const now=Date.now(),age=Math.max(0,Math.round((now-last[0])/1000)),old=age>(fsource==='stromnetz-live.de'?150:30),mhz=Math.round((last[1]-50)*1000),a=Math.abs(mhz);
+  $('hz').textContent=last[1].toLocaleString('de-AT',{minimumFractionDigits:3,maximumFractionDigits:3})+' Hz';$('hz').style.opacity=old?.4:1;
+  $('dev').textContent=`${mhz>0?'+':''}${mhz} mHz ${mhz>0?'(mehr Erzeugung als Verbrauch)':mhz<0?'(mehr Verbrauch als Erzeugung)':'(genau am Sollwert)'}`;
+  const[c,sym,t]=old?['','?','Wert veraltet']:a<=50?['good','✓','Normalbereich (±50 mHz)']:a<=200?['warning','!','Größere Abweichung']:['critical','!','Kritisch (über 200 mHz)'];
+  const st=el('span');st.append(el('i',sym,'cell '+c),t);$('fstate').replaceChildren(st);
+  $('fsrc').textContent=`Messwert von ${fmt(new Date(last[0]),{hour:'2-digit',minute:'2-digit',second:'2-digit'})} (vor ${age} s) · Quelle: ${fsource}${fsource==='stromnetz-live.de'?' (Ersatz, 1 Wert pro Minute)':''}`;
+  const W=Math.max(280,$('fchart').clientWidth||800),Ht=200,L=52,T=10,B=24,t1=last[0],t0=Math.min(fp[0][0],t1-6e4),lim=Math.max(50,Math.ceil(Math.max(...fp.map(p=>Math.abs(p[1]-50)))*1000/25)*25)/1000;
+  const x=v=>L+(v-t0)/(t1-t0)*(W-L-8),y=v=>T+(50+lim-v)/(2*lim)*(Ht-T-B),g=svg('svg',{viewBox:`0 0 ${W} ${Ht}`,role:'img','aria-label':'Verlauf der Netzfrequenz, höchstens eine Stunde'});
+  for(const v of[50+lim,50+lim/2,50,50-lim/2,50-lim])g.append(svg('line',{x1:L,x2:W,y1:y(v),y2:y(v),stroke:v===50?'var(--mute)':'var(--line)'}),svg('text',{x:L-6,y:y(v)+4,'text-anchor':'end'},v.toLocaleString('de-AT',{minimumFractionDigits:2,maximumFractionDigits:3})));
+  for(const[v,an]of[[t0,'start'],[(t0+t1)/2,'middle'],[t1,'end']])g.append(svg('text',{x:x(v),y:Ht-6,'text-anchor':an},fmt(new Date(v),{hour:'2-digit',minute:'2-digit',second:'2-digit'})));
+  // Lücken über 2 Minuten nicht durch eine Linie überbrücken.
+  g.append(svg('path',{fill:'none',stroke:'var(--c1)','stroke-width':2,'stroke-linejoin':'round',d:fp.map((p,i)=>`${i&&p[0]-fp[i-1][0]<12e4?'L':'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join('')}),svg('circle',{cx:x(t1),cy:y(last[1]),r:4,fill:'var(--c1)'}));
+  const h=svg('rect',{class:'hit',x:L,y:T,width:W-L,height:Ht-T-B,style:'fill:transparent'});
+  h.onpointermove=e=>{const b=g.getBoundingClientRect(),v=t0+((e.clientX-b.x)/b.width*W-L)/(W-L-8)*(t1-t0),p=fp.reduce((m,q)=>Math.abs(q[0]-v)<Math.abs(m[0]-v)?q:m);tip(e,`${fmt(new Date(p[0]),{hour:'2-digit',minute:'2-digit',second:'2-digit'})}\n${num(p[1],3)} Hz`)};
+  h.onpointerleave=untip;g.append(h);$('fchart').replaceChildren(g);
+}
+async function pollFreq(){
+  try{const j=await get('frequenz?since='+(fp.at(-1)?.[0]??0));fsource=j.source;ferr=j.error;fp=fp.concat(j.points).filter(p=>p[0]>Date.now()-36e5||p===j.points.at(-1))}catch(e){ferr=e.message}
+  drawFreq();setTimeout(pollFreq,3000);
+}
+pollFreq();
 $('reload').onclick=load;load();setInterval(load,5*60e3);
 </script></body></html>
