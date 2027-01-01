@@ -13,7 +13,8 @@ main() {
 
   echo "==> Programme installieren"
   sudo apt-get update -qq
-  sudo apt-get install -y -qq nodejs git curl
+  # Läuft gerade eine andere Installation, bis zu 10 Minuten auf sie warten.
+  sudo apt-get -o DPkg::Lock::Timeout=600 install -y -qq nodejs git curl
   node_bin="$(command -v node)"
   major="$(node -p 'process.versions.node.split(".")[0]')"
   if [ "$major" -lt 18 ]; then
