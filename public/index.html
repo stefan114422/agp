@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>APG-Dashboard</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f5f5f4,#111);--card:light-dark(#fff,#191919);--ink:light-dark(#191919,#efefef);--mute:light-dark(#666,#9c9c9c);--line:light-dark(#e2e2e0,#333);--none:light-dark(#ececea,#2a2a2a);
+--c1:light-dark(#257de0,#338ced);--c2:light-dark(#f47230,#e76624);--c3:light-dark(#00b894,#00a888);--c4:light-dark(#f2a600,#d28e05);
+--good:#0aac23;--warning:#fbb315;--serious:#f18a59;--critical:#dc3c3d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1160px;margin:auto;padding:24px 16px}h1{font-size:24px;margin:0}h2{font-size:16px;margin:0 0 12px}
+.mute{color:var(--mute)}header{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;margin-bottom:20px}
+button{font:inherit;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px}.big{font-size:24px;font-weight:600}
+.scroll{overflow-x:auto}.grid{display:grid;grid-template-columns:86px repeat(24,minmax(26px,1fr));gap:2px;min-width:780px;font-size:12px}
+.grid>*{height:32px;display:grid;place-items:center}.grid .day{place-items:center start}
+.cell{border-radius:4px;background:var(--none);color:#191919;font-weight:600}.now{outline:2px solid var(--ink);outline-offset:-2px}
+.good{background:var(--good)}.warning{background:var(--warning)}.serious{background:var(--serious)}.critical{background:var(--critical);color:#fff}
+.legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;font-size:13px}.legend i{display:inline-grid;vertical-align:middle;place-items:center;width:20px;height:20px;margin-right:6px;font-style:normal;font-size:11px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mute);font-weight:500}
+pre{overflow:auto;max-height:420px;font-size:12px}a{color:inherit}summary{cursor:pointer;font-weight:600}#err{border-color:var(--critical)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:16px;margin-bottom:16px}.charts .card{margin:0;min-width:0}.charts p{margin:-8px 0 12px;font-size:13px}
+svg{display:block;width:100%;height:auto}svg text{fill:var(--mute);font-size:12px}svg .val{fill:var(--ink);stroke:var(--card);stroke-width:4px;paint-order:stroke}.hit{fill:transparent}.hit:hover,.hit:focus{fill:light-dark(#0001,#fff1);outline:none}
+.meter{height:12px;border-radius:6px;background:var(--none);overflow:hidden;margin:10px 0}.meter i{display:block;height:100%;background:var(--c1)}
+.charts details{margin-top:12px;font-size:13px}.charts summary{font-weight:400;color:var(--mute)}.heat td{text-align:right}.heat td:first-child{text-align:left}.fail{color:var(--critical)}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--card);padding:7px 10px;border-radius:6px;font-size:13px;white-space:pre-line;z-index:9;max-width:260px}
+</style></head><body><main>
+<header><div><h1>APG-Dashboard</h1><div class="mute" id="stamp">Lade Daten …</div></div><button id="reload">Aktualisieren</button></header>
+<div class="card" id="err" role="alert" hidden></div>
+<div id="content" hidden>
+<div class="tiles" id="tiles"></div>
+<section class="card"><h2>Stunden im Überblick <span class="mute">(Uhrzeit Wien)</span></h2><div class="scroll"><div class="grid" id="grid"></div></div><div class="legend" id="legend"></div></section>
+<section class="card"><h2>Alle Spitzenzeiten</h2><div class="scroll"><table id="table"></table></div></section>
+<details class="card"><summary>Rohdaten der Peak-hour-API</summary><pre id="raw"></pre></details>
+</div>
+<div class="charts" id="charts"></div><div id="tip" hidden></div>
+<footer class="mute">Datenquelle: Austrian Power Grid AG. Mehr zum Thema sichere Stromversorgung &amp; Zahlen, Daten, Fakten zur Welt des Stroms bzw. zur Energiewende finden Sie unter <a href="https://www.apg-powermonitor.at">www.apg-powermonitor.at</a> und <a href="https://www.apg.at/powermonitor/">www.apg.at/powermonitor</a>.</footer></main>
+<script>
+const $=id=>document.getElementById(id),TZ='Europe/Vienna',H=36e5;
+// Laut API-Doku: "1" = normale Stunde, "2" = Spitzenstunde.
+const LEVELS={1:['good','✓','Normal'],2:['critical','!','Spitzenstunde']};
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const fmt=(d,o)=>new Intl.DateTimeFormat('de-AT',{timeZone:TZ,...o}).format(d);
+const dayKey=d=>new Intl.DateTimeFormat('en-CA',{timeZone:TZ}).format(d);
+const hour=d=>+new Intl.DateTimeFormat('en-GB',{timeZone:TZ,hour:'2-digit',hourCycle:'h23'}).format(d);
+const when=d=>fmt(d,{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+const level=s=>LEVELS[s]||['warning','?',`Status ${s}`];
+const clock=d=>fmt(d,{hour:'2-digit',minute:'2-digit'});
+// Die API nennt nur Abweichungen; alle übrigen Stunden haben den DefaultStatus.
+function hours(data){
+  const map=new Map(data.StatusInfos.map(x=>[Date.parse(x.utc),x.s])),out=[];
+  for(let t=Date.parse(data.FirstUtc);t<Date.parse(data.LastUtc);t+=H)out.push({t:new Date(t),s:map.get(t)??data.DefaultStatus});
+  return out;
+}
+function blocks(rows){
+  const out=[];
+  for(const r of rows){const l=out.at(-1);
+    if(r.s==='2'){if(l&&l.end===+r.t)l.end+=H;else out.push({start:+r.t,end:+r.t+H})}}
+  return out;
+}
+function render({data,fetchedAt}){
+  const rows=hours(data),peaks=blocks(rows),now=Date.now();
+  const cur=rows.find(r=>now>=r.t&&now<+r.t+H),next=peaks.find(b=>b.start>now);
+  const span=b=>`${when(new Date(b.start))} – ${clock(new Date(b.end))}`;
+  const tiles=[['Aktuelle Stunde',cur?level(cur.s)[2]:'Keine Angabe'],['Nächste Spitzenzeit',next?span(next):'Keine angekündigt'],
+    ['Spitzenstunden im Zeitraum',`${rows.filter(r=>r.s==='2').length} von ${rows.length}`],['Zeitraum',`${fmt(rows[0].t,{day:'2-digit',month:'2-digit'})} – ${fmt(rows.at(-1).t,{day:'2-digit',month:'2-digit'})}`]];
+  $('tiles').replaceChildren(...tiles.map(([k,v])=>{const c=el('div',null,'card');c.append(el('div',k,'mute'),el('div',v,'big'));return c}));
+  const g=$('grid');g.replaceChildren(el('span'));for(let h=0;h<24;h++)g.append(el('span',h,'mute'));
+  const days=new Map;rows.forEach(r=>{const k=dayKey(r.t);if(!days.has(k))days.set(k,{d:r.t,h:{}});days.get(k).h[hour(r.t)]=r});
+  for(const{d,h}of days.values()){g.append(el('span',fmt(d,{weekday:'short',day:'2-digit',month:'2-digit'}),'day'));
+    for(let i=0;i<24;i++){const r=h[i],[c,sym,name]=r?level(r.s):['','','keine Angabe'];const e=el('span',sym,`cell ${c}${r&&r===cur?' now':''}`);
+      e.title=r?`${when(r.t)}: ${name}`:`${i} Uhr: ${name}`;g.append(e)}}
+  $('legend').replaceChildren(...[...new Set(rows.map(r=>r.s))].map(x=>{const[c,sym,name]=level(x),s=el('span');s.append(el('i',sym,'cell '+c),name);return s}),el('span','Umrandet = aktuelle Stunde','mute'));
+  const hr=el('tr');hr.append(...['Von','Bis','Dauer'].map(c=>el('th',c)));
+  $('table').replaceChildren(hr,...peaks.map(b=>{const tr=el('tr');tr.append(el('td',when(new Date(b.start))),el('td',when(new Date(b.end))),el('td',`${(b.end-b.start)/H} h`));return tr}));
+  $('raw').textContent=JSON.stringify(data,null,2);
+  $('stamp').textContent=`Abgerufen ${when(new Date(fetchedAt))}`;$('content').hidden=false;
+}
+const D='Datum Lokalzeit',num=(v,n=1)=>v==null?'–':v.toLocaleString('de-AT',{maximumFractionDigits:n});
+const iso=x=>x.split('.').reverse().join('-'),byDate=(a,b)=>iso(a).localeCompare(iso(b));
+const wd=x=>new Intl.DateTimeFormat('de-AT',{weekday:'short',timeZone:'UTC'}).format(new Date(iso(x)));
+const svg=(tag,at,text)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in at)e.setAttribute(k,at[k]);if(text!=null)e.textContent=text;return e};
+const days=rows=>[...new Set(rows.map(r=>r[D]))].sort(byDate);
+function tip(e,text){const t=$('tip'),b=e.currentTarget.getBoundingClientRect();t.textContent=text;t.hidden=false;
+  const x=e.clientX||b.x+b.width/2,y=e.clientY||b.y;t.style.left=Math.max(4,Math.min(x+14,innerWidth-t.offsetWidth-8))+'px';t.style.top=Math.max(4,y-t.offsetHeight-10)+'px'}
+const untip=()=>{$('tip').hidden=true};
+function table(heads,rows,cls){const t=el('table',null,cls),h=el('tr');h.append(...heads.map(x=>el('th',x)));t.append(h);for(const r of rows){const tr=el('tr');tr.append(...r.map(x=>x instanceof Node?x:el('td',x)));t.append(tr)}const w=el('div',null,'scroll');w.append(t);return w}
+// Gestapelte oder einfache Balken; series: [{name,color,values}], ref: optionale Bezugslinie.
+function bars(labels,series,unit,ref){
+  const W=520,Ht=240,L=44,T=20,B=40,sum=labels.map((_,i)=>series.reduce((a,s)=>a+(s.values[i]??0),0));
+  const hi=Math.max(0,ref??0,...sum),lo=Math.min(0,...sum),raw=(hi-lo)/4||1,mag=10**Math.floor(Math.log10(raw)),step=[1,2,2.5,5,10].find(m=>m*mag>=raw)*mag;
+  const max=Math.ceil(hi/step)*step,min=Math.floor(lo/step)*step,y=v=>T+(max-v)/(max-min)*(Ht-T-B),bw=(W-L)/labels.length,w=Math.min(34,bw*.6);
+  const g=svg('svg',{viewBox:`0 0 ${W} ${Ht}`,role:'group','aria-label':`Balkendiagramm in ${unit}`});
+  for(let v=min;v<=max+step/2;v+=step)g.append(svg('line',{x1:L,x2:W,y1:y(v),y2:y(v),stroke:'var(--line)'}),svg('text',{x:L-8,y:y(v)+4,'text-anchor':'end'},num(v)));
+  labels.forEach((d,i)=>{const cx=L+bw*(i+.5);let acc=0;
+    series.forEach((s,k)=>{const v=s.values[i];if(!v)return;const a=y(acc),b=y(acc+v),last=k===series.length-1,gap=!last?2:0;acc+=v;
+      const top=Math.min(a,b)+(v>0?gap:0),h=Math.max(1,Math.abs(a-b)-gap),x=cx-w/2,q=Math.min(4,h);
+      g.append(svg('path',{fill:s.color,d:!last?`M${x},${top}h${w}v${h}h${-w}z`:v>0?`M${x},${top+h}v${-(h-q)}q0,${-q} ${q},${-q}h${w-2*q}q${q},0 ${q},${q}v${h-q}z`:`M${x},${top}v${h-q}q0,${q} ${q},${q}h${w-2*q}q${q},0 ${q},${-q}v${-(h-q)}z`}))});
+    g.append(svg('text',{class:'val',x:cx,y:sum[i]<0?y(sum[i])+14:y(sum[i])-6,'text-anchor':'middle'},num(sum[i],0)),
+      svg('text',{x:cx,y:Ht-20,'text-anchor':'middle'},wd(d)),svg('text',{x:cx,y:Ht-5,'text-anchor':'middle'},d.slice(0,6)))});
+  g.append(svg('line',{x1:L,x2:W,y1:y(0),y2:y(0),stroke:'var(--mute)'}));
+  if(ref!=null)g.append(svg('line',{x1:L,x2:W,y1:y(ref),y2:y(ref),stroke:'var(--ink)','stroke-dasharray':'4 4'}));
+  g.append(...g.querySelectorAll('.val'));
+  labels.forEach((d,i)=>{const text=`${wd(d)}, ${d}\n`+series.map(s=>`${s.name}: ${num(s.values[i],2)} ${unit}`).join('\n')+(series.length>1?`\nSumme: ${num(sum[i],2)} ${unit}`:'');
+    const h=svg('rect',{class:'hit',x:L+bw*i,y:T,width:bw,height:Ht-T-B,tabindex:0,'aria-label':text});h.onpointermove=h.onfocus=e=>tip(e,text);h.onpointerleave=h.onblur=untip;g.append(h)});
+  const out=[g];
+  if(series.length>1){const l=el('div',null,'legend');l.append(...series.map(s=>{const e=el('span'),i=el('i',null,'cell');i.style.background=s.color;e.append(i,s.name);return e}));out.push(l)}
+  const det=el('details');det.append(el('summary','Als Tabelle'),table(['Datum',...series.map(s=>`${s.name} (${unit})`)],labels.map((d,i)=>[d,...series.map(s=>num(s.values[i],3))])));out.push(det);
+  return out;
+}
+const simple=(key,name,unit,ref)=>rows=>{const ds=days(rows);return bars(ds,[{name,color:'var(--c1)',values:ds.map(d=>rows.find(r=>r[D]===d)?.[key])}],unit,ref)};
+function renewables(rows){const k='Energieverbrauch [GWh]',ds=days(rows),types=[...new Set(['Lauf- und Schwellwasser','Wind','Biomasse','Solar',...rows.map(r=>r.Erzeugungstyp)])];
+  return bars(ds,types.map((t,i)=>({name:t,color:`var(--c${i+1},var(--mute))`,values:ds.map(d=>rows.find(r=>r[D]===d&&r.Erzeugungstyp===t)?.[k])})),'GWh')}
+const meter=(type,key)=>rows=>{const r=rows.find(x=>x.Typ===type);if(!r)throw new Error('Wert fehlt in der Antwort');const m=el('div',null,'meter'),i=el('i');i.style.width=Math.max(0,Math.min(100,r[key]))+'%';m.append(i);return[el('div',num(r[key],2)+' %','big'),m,el('div',`Stand ${r[D]}`,'mute')]};
+function countries(rows){const ds=days(rows),max=Math.max(1,...rows.map(r=>Math.abs(r.MW)));
+  return[table(['Land',...ds.map(d=>`${wd(d)} ${d.slice(0,6)}`)],[...new Set(rows.map(r=>r.Land))].map(l=>[l,...ds.map(d=>{const v=rows.find(r=>r.Land===l&&r[D]===d)?.MW,c=el('td',num(v,0));
+    if(v!=null)c.style.background=`color-mix(in srgb,${v<0?'#eb6263':'#338ced'} ${Math.round(Math.abs(v)/max*60)}%,var(--card))`;return c})]),'heat')]}
+const CHARTS=[
+  ['verbrauch','Stromverbrauch','GWh pro Tag',simple('Energieverbrauch [GWh]','Verbrauch','GWh')],
+  ['eigenerzeugung','Eigenerzeugung','Prozent pro Tag, gestrichelt = 100 %',simple('Eigenerzeugung [%]','Eigenerzeugung','%',100)],
+  ['erneuerbare','Erzeugung erneuerbarer Energien','GWh pro Tag',renewables],
+  ['lastfluesse','Stromimport','GWh pro Tag, negativ = Export',simple('Import [GWh]','Import','GWh')],
+  ['gaskraftwerke','Erzeugungsgrad der Gaskraftwerke','',meter('Gaskraftwerkserzeugung','Prozent')],
+  ['verfuegbare','Verfügbarkeit der Grenzleitungen','',meter('Grenzleitungen','Verfügbarkeit [%]')],
+  ['import','Import und Export in Europa','MW, negativ (rot) = Import, positiv (blau) = Export',countries,true]];
+const cards=Object.fromEntries(CHARTS.map(([id,title,sub,,wide])=>{const c=el('section',null,'card'),b=el('div','Lade …');c.append(el('h2',title));if(sub)c.append(el('p',sub,'mute'));c.append(b);if(wide)c.style.gridColumn='1/-1';$('charts').append(c);return[id,b]}));
+async function get(name){const r=await fetch('/api/'+name),j=await r.json();if(!r.ok)throw new Error(j.error);return j}
+async function load(){$('reload').disabled=true;
+  // Jede Quelle lädt für sich, damit ein Ausfall die übrigen nicht blockiert.
+  await Promise.all([get('peak-hours').then(j=>{render(j);$('err').hidden=true}).catch(e=>{$('err').textContent='Spitzenstunden konnten nicht geladen werden: '+e.message;$('err').hidden=false}),
+    ...CHARTS.map(([id,,,draw])=>get(id).then(j=>{if(!j.data.payload?.length)throw new Error('keine Daten');cards[id].replaceChildren(...draw(j.data.payload))}).catch(e=>cards[id].replaceChildren(el('div','Konnte nicht geladen werden: '+e.message,'fail'))))]);
+  $('reload').disabled=false}
+$('reload').onclick=load;load();setInterval(load,5*60e3);
+</script></body></html>
